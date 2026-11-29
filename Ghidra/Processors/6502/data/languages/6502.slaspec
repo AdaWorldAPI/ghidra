@@ -98,6 +98,59 @@ macro subtraction_flags1(register, operand, result) {
 	C = ( ((complement_register & operand) | (operand & result) | (result & complement_register)) & 0b10000000 ) == 0;
 }
 
+# Decimal mode follows Bruce Clark's "Decimal Mode" tutorial (6502.org), sequences 1 to 4.
+# The NMOS part takes N, V and Z from binary or intermediate values; the 65C02 takes N and Z
+# from the decimal result. A sum or difference is held in 2 bytes so a borrow shows as negative.
+macro adc(op1) {
+	local cin:2 = zext(C);
+	local sum:2 = zext(A) + zext(op1) + cin;
+	local bin:1 = sum:1;
+	local dec = D != 0;
+	local al:2 = zext(A & 0x0f) + zext(op1 & 0x0f) + cin;
+	local half:2 = zext(al >= 0x0a);
+	al = (al * (1 - half)) + ((((al + 6) & 0x0f) + 0x10) * half);
+	local t:2 = zext(A & 0xf0) + zext(op1 & 0xf0) + al;
+	local ta:2 = t + (0x60 * zext(t >= 0xa0));
+	local t8:1 = t:1;
+	local ta8:1 = ta:1;
+	local mask:1 = 0 - zext(dec);
+
+	C = (dec && (ta >= 0x100)) || (!dec && (sum > 0xff));
+	V = (dec && (((A ^ t8) & (op1 ^ t8) & 0x80) != 0)) || (!dec && (((A ^ bin) & (op1 ^ bin) & 0x80) != 0));
+@ifdef CMOS
+	N = (dec && (ta8 s< 0)) || (!dec && (bin s< 0));
+	Z = (dec && (ta8 == 0)) || (!dec && (bin == 0));
+@else
+	N = (dec && (t8 s< 0)) || (!dec && (bin s< 0));
+	Z = (bin == 0);
+@endif
+	A = (ta8 & mask) | (bin & ~mask);
+}
+
+macro sbc(op1) {
+	local result:1 = A - op1 - !C;
+	local dec = D != 0;
+	local al:2 = zext(A & 0x0f) - zext(op1 & 0x0f) + zext(C) - 1;
+@ifdef CMOS
+	local t:2 = zext(A) - zext(op1) + zext(C) - 1;
+	t = t - (0x60 * zext(t s< 0));
+	t = t - (6 * zext(al s< 0));
+@else
+	local neg:2 = zext(al s< 0);
+	al = (al * (1 - neg)) + ((((al - 6) & 0x0f) - 0x10) * neg);
+	local t:2 = zext(A & 0xf0) - zext(op1 & 0xf0) + al;
+	t = t - (0x60 * zext(t s< 0));
+@endif
+	local t8:1 = t:1;
+	local mask:1 = 0 - zext(dec);
+
+	subtraction_flags1(A, op1, result);
+@ifdef CMOS
+	N = (dec && (t8 s< 0)) || (!dec && N);
+	Z = (dec && (t8 == 0)) || (!dec && Z);
+@endif
+	A = (t8 & mask) | (result & ~mask);
+}
 
 ################################################################
 # Pseudo Instructions
@@ -161,15 +214,7 @@ ADDRI:  (imm16)   is imm16    { lo:2 = imm16; hi:2 = (lo & 0xff00) | ((lo + 1) &
 :ADC OP1     is (cc=1 & aaa=3) ... & OP1
 {
 	local op1 = OP1;
-	local tmpC = C;
-	local sum:2 = zext(A) + zext(op1) + zext(tmpC);
-	local result:1 = sum:1;
-
-	C = (sum > 0xff);
-	V = ((A ^ result) & (op1 ^ result) & 0x80) != 0;
-	A = result;
-
-	resultFlags(A);
+	adc(op1);
 }
 
 :AND OP1     is (cc=1 & aaa=1) ... & OP1
@@ -458,14 +503,7 @@ ADDRI:  (imm16)   is imm16    { lo:2 = imm16; hi:2 = (lo & 0xff00) | ((lo + 1) &
 :SBC OP1     is (cc=1 & aaa=7) ... & OP1
 {
 	local op1 = OP1;
-	local result = A - op1 - !C;
-	
-	subtraction_flags1(A, op1, result);
-	A = result;	
-	
-	# resultFlags(tmp);
-	# C = ((A <= op1) * C) | (A < op1);
-	# A = tmp;
+	sbc(op1);
 }
 
 :SEC     is op=0x38
